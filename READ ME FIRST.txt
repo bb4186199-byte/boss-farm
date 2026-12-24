@@ -1,0 +1,27 @@
+BOSS FARM - Anime Champions X
+=============================
+
+FIRST START
+1. Install Python 3.12 from https://www.python.org/downloads/windows/
+   In the installer, tick "Add python.exe to PATH".
+2. Unzip this folder somewhere, for example on your desktop.
+   Don't start it from inside the zip.
+3. Open "Start Macro.bat". The first time it downloads what it needs (a few minutes).
+   Windows may warn you because the file came from the internet: choose More info > Run anyway
+   only if you trust the person who sent it.
+
+TABS
+- Boss farm:     farms bosses. F8 stops it, F9 pauses it. It uses your mouse and keyboard.
+- Daily counter: sends a Discord message when "Daily limit reached" is on screen.
+- AFK counter:   sends a picture to Discord at every full hour of the AFK timer.
+The two counters work in the background, but don't minimise Roblox.
+
+DISCORD
+In the Daily counter tab, paste a webhook link and the user IDs to @, then press
+"Save and send a test message". Both counters use it.
+
+GOOD TO KNOW
+- Turn on Auto Ability for your champions and repair the boss portal in the game yourself.
+- It was set up on a 1920 x 1080 screen. If it can't find the boss or the portal on yours, use
+  Calibrate in the Boss farm tab.
+- Unattended macros can get a Roblox account penalised. Use it at your own risk.

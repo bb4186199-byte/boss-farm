@@ -1,0 +1,2 @@
+# keep Windows line endings in the downloaded zip too, or the starter breaks
+*.bat -text

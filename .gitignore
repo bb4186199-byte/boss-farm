@@ -1,0 +1,14 @@
+# private: Discord webhook link and user IDs
+discord.json
+# personal settings, created on first start
+config.json
+# logs and screenshots
+debug/
+# installed by Start Macro.bat
+.venv/
+.wheels/
+__pycache__/
+.pytest_cache/
+*.zip
+# screenshots of a real game session, used only by the tests
+tests/*.png
