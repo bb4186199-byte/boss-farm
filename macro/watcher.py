@@ -304,6 +304,8 @@ class AfkTimer:
 
     SLACK = 2.5                              # seconds a reading may be off
     PROOF = 5.0                              # seconds it must be seen counting up first
+    JUMP_PROOF = 600.0                       # the same once a timer is known: "1:33:41" was once
+                                             # read as 13:33:41 for almost two minutes
 
     def __init__(self):
         self.offset: float | None = None     # clock time minus timer: constant if it counts up
@@ -315,10 +317,11 @@ class AfkTimer:
         if self.offset is not None and abs(offset - self.offset) < self.SLACK:
             self._odd = []
             return True
-        # Three agreeing readings over a few seconds replace the old idea (start, or a reset).
-        self._odd = self._odd[-7:] + [(offset, now)]
+        # Agreeing readings lock the timer on, or replace a known one if it really started over.
+        proof = self.PROOF if self.offset is None else self.JUMP_PROOF
+        self._odd = [(o, t) for o, t in self._odd if now - t <= proof + 60] + [(offset, now)]
         times = [t for o, t in self._odd if abs(o - offset) < self.SLACK]
-        if len(times) >= 3 and now - times[0] >= self.PROOF:
+        if len(times) >= 3 and now - times[0] >= proof:
             self.offset, self._odd = offset, []
             return True
         return False

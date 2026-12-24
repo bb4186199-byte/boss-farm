@@ -96,6 +96,15 @@ def test_misread_timers_send_nothing(monkeypatch):
     assert [text for _, text, _ in sent] == ["AFK timer reached 11 hours."]
 
 
+def test_repeated_misread_sends_nothing(monkeypatch):
+    """Seen in a real run: 1:33:41 read as 13:33:41 again and again for almost two minutes."""
+    for wrong in (12 * 3600, -3600):                 # an extra digit, or a lost one
+        def misread(t, start=3600 + 600):
+            return start + t + (wrong if 1400 < t < 1520 else 0)
+        sent, _ = play(monkeypatch, misread, 120)
+        assert [text for _, text, _ in sent] == ["AFK timer reached 2 hours.", "AFK timer reached 3 hours."]
+
+
 def test_rejoin_over_the_hour_and_timer_restart(monkeypatch):
     sent, _ = play(monkeypatch, lambda t: None if TO_11 - 120 < t < TO_11 + 200 else START + t, 60)
     assert len(sent) == 1 and sent[0][2] and 200 <= sent[0][0] - TO_11 <= 215
