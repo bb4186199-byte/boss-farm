@@ -40,6 +40,13 @@ Sends a picture of the AFK screen ("Anti-AFK is active") to Discord each time it
 hour, with the link and @ list from the Daily counter tab. If that screen is still gone 10 minutes after
 an hour should have passed, it sends one warning instead. `afk_every_hours`: 2 = every second hour.
 
+## Phone tab
+Shows Roblox live in your phone's browser, watch only. Press **Start streaming** and scan the QR code with
+a phone on the same Wi-Fi. If Windows asks about the firewall, allow it for the type of network you are on
+(Private or Public). The link contains a secret, saved in `phone.json`: don't share either. **Scan QR** on the page
+reads a QR code from a photo and shows its link; the photo is never saved. Don't forward
+the port on your router; to watch away from home, use a private network app such as Tailscale on both devices.
+
 ## Common changes in config.json
 | Setting | Use |
 |---|---|

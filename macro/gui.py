@@ -15,7 +15,8 @@ from PIL import Image, ImageTk
 
 from .config import DEBUG_DIR, TEMPLATE_DIR, Config
 from .engine import Engine, Scan, Stage
-from .game import Hotkeys, RobloxGame
+from .game import Hotkeys, LiveCapture, RobloxGame
+from .phone import PhoneServer, addresses, load_token, new_token, qr_picture
 from .vision import Vision, annotate, make_ocr, parse_boss_hp
 from .watcher import (AfkWatcher, CounterWatcher, DiscordError, load_settings, parse_user_ids,
                       rewards_picture, save_settings, send_discord, valid_webhook)
@@ -50,6 +51,8 @@ class App(ctk.CTk):
         self.watcher: CounterWatcher | None = None
         self.afk_game = RobloxGame(self.cfg.window_process)
         self.afk: AfkWatcher | None = None
+        self.phone_game = RobloxGame(self.cfg.window_process)
+        self.phone: PhoneServer | None = None
         self.ocr = None
         self._ocr_lock = threading.Lock()
         self.engine: Engine | None = None
@@ -77,6 +80,7 @@ class App(ctk.CTk):
         self._build_farm(self.tabs.add("Boss farm"))
         self._build_counter(self.tabs.add("Daily counter"))
         self._build_afk(self.tabs.add("AFK counter"))
+        self._build_phone(self.tabs.add("Phone"))
 
     def _build_farm(self, page) -> None:
         page.grid_columnconfigure(0, weight=1)
@@ -266,6 +270,91 @@ class App(ctk.CTk):
         self.afk_log.grid(row=3, column=0, sticky="nsew", padx=20, pady=(0, 18))
         for level, colour in LEVELS.items():
             self.afk_log.tag_config(level, foreground=colour)
+
+    def _build_phone(self, page) -> None:
+        page.grid_columnconfigure(0, weight=1)
+        font = lambda size, weight="normal": ctk.CTkFont("Segoe UI", size, weight)
+        self.phone_btn = ctk.CTkButton(page, text="Start streaming", command=self.toggle_phone,
+                                       height=44, corner_radius=10, font=font(14, "bold"),
+                                       fg_color=GREEN, hover_color=GREEN, text_color="#0b0d12")
+        self.phone_btn.grid(row=0, column=0, sticky="ew", padx=20, pady=(18, 14))
+        card = ctk.CTkFrame(page, fg_color=CARD, border_color=EDGE, border_width=1, corner_radius=12)
+        card.grid(row=1, column=0, sticky="ew", padx=20)
+        card.grid_columnconfigure((0, 1), weight=1, uniform="p")
+        self.phone_state = ctk.CTkLabel(card, text="Not streaming", font=font(16), text_color=TEXT,
+                                        wraplength=440)
+        self.phone_state.grid(row=0, column=0, columnspan=2, padx=16, pady=(16, 10))
+        self.phone_qr = tk.Label(card, bg=CARD, bd=0)
+        self.phone_qr.grid(row=1, column=0, columnspan=2)
+        self.phone_link = ctk.CTkLabel(card, text="", font=font(12), text_color=MUTED, wraplength=460)
+        self.phone_link.grid(row=2, column=0, columnspan=2, padx=16, pady=(8, 10))
+        small = dict(height=34, fg_color=EDGE, hover_color="#333b4c", state="disabled")
+        self.phone_copy = ctk.CTkButton(card, text="Copy link", command=self.copy_phone_link, **small)
+        self.phone_copy.grid(row=3, column=0, sticky="ew", padx=(12, 5), pady=(0, 12))
+        self.phone_new = ctk.CTkButton(card, text="Make a new link", command=self.renew_phone_link, **small)
+        self.phone_new.grid(row=3, column=1, sticky="ew", padx=(5, 12), pady=(0, 12))
+        ctk.CTkLabel(page, font=font(12), text_color=MUTED, justify="left", wraplength=480, anchor="w",
+                     text="Scan the code with your phone's camera. The phone must be on the same Wi-Fi as "
+                          "this PC. It only shows Roblox and can't click anything. Don't minimise "
+                          "Roblox.\n\nAnyone on your network who has the link can watch, so don't show "
+                          "this tab while sharing your screen. \"Make a new link\" stops the old one."
+                     ).grid(row=2, column=0, sticky="ew", padx=22, pady=14)
+
+    # ------------------------------------------------------------------------- phone
+    def toggle_phone(self) -> None:
+        if self.phone:
+            server, self.phone = self.phone, None
+            threading.Thread(target=server.close, daemon=True).start()
+        else:
+            try:
+                camera = LiveCapture(self.phone_game)
+                self.phone = PhoneServer(self.cfg, camera.grab, load_token(), close_camera=camera.close)
+            except RuntimeError as exc:
+                self.phone_state.configure(text=str(exc))
+                return
+        self._show_phone()
+
+    def _show_phone(self) -> None:
+        on = self.phone is not None
+        self.phone_btn.configure(text="Stop streaming" if on else "Start streaming",
+                                 fg_color=RED if on else GREEN, hover_color=RED if on else GREEN)
+        home, away = addresses() if on else (None, None)
+        self.phone_url = self.phone.link(home or away) if on and (home or away) else ""
+        for b in (self.phone_copy, self.phone_new):
+            b.configure(state="normal" if self.phone_url else "disabled")
+        if self.phone_url:
+            code = Image.fromarray(qr_picture(self.phone_url))
+            self.phone_photo = ImageTk.PhotoImage(code, master=self)
+            self.phone_qr.configure(image=self.phone_photo)
+            self.phone_link.configure(text=self.phone_url + (
+                f"\nAway from home (Tailscale): {self.phone.link(away)}" if home and away else ""))
+        else:
+            self.phone_qr.configure(image="")
+            self.phone_link.configure(text="")
+        if not on:
+            self.phone_state.configure(text="Not streaming")
+        elif not self.phone_url:
+            self.phone_state.configure(text="This PC is not connected to a network")
+        else:
+            self._watch_phone(self.phone)
+
+    def _watch_phone(self, server) -> None:
+        if server is not self.phone:
+            return
+        n = server.viewers()
+        self.phone_state.configure(text="Ready - scan the code with your phone" if not n
+                                   else f"{n} device{'s' if n > 1 else ''} watching")
+        self.after(1000, self._watch_phone, server)
+
+    def copy_phone_link(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(self.phone_url)
+
+    def renew_phone_link(self) -> None:
+        if self.phone:
+            self.phone.token = new_token()   # the old link stops working at once
+            self.phone_url = ""
+            self._show_phone()
 
     # -------------------------------------------------------------------- AFK counter
     def toggle_afk(self) -> None:
@@ -556,6 +645,8 @@ class App(ctk.CTk):
         for watcher in (self.watcher, self.afk):
             if watcher:
                 watcher.stop()
+        if self.phone:
+            self.phone.close()
         self.destroy()
 
     # ------------------------------------------------------------ window placement

@@ -1,5 +1,7 @@
 # private: Discord webhook link and user IDs
 discord.json
+# private: secret part of the phone link
+phone.json
 # personal settings, created on first start
 config.json
 # logs and screenshots

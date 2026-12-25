@@ -16,4 +16,7 @@ if __name__ == "__main__":
     if "--afk" in sys.argv:
         app.tabs.set("AFK counter")
         app.after(500, app.toggle_afk)
+    if "--phone" in sys.argv:
+        app.tabs.set("Phone")
+        app.after(500, app.toggle_phone)
     app.mainloop()

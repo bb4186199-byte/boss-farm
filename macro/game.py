@@ -220,3 +220,59 @@ class Hotkeys(threading.Thread):
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY and msg.wParam in actions:
                 actions[msg.wParam]()
+
+
+class _BitmapInfo(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint32), ("width", ctypes.c_int32), ("height", ctypes.c_int32),
+                ("planes", ctypes.c_uint16), ("bits", ctypes.c_uint16), ("rest", ctypes.c_uint32 * 7)]
+
+
+class LiveCapture:
+    """Fast repeated pictures of the Roblox window, for streaming. Use it from one thread only.
+
+    Windows draws straight into memory that numpy reads, so nothing is copied or set up again."""
+
+    def __init__(self, game: RobloxGame):
+        self.game = game
+        self._dc = self._bitmap = self._old = None
+        self._size = (0, 0)
+        self._pixels: np.ndarray | None = None
+
+    def grab(self) -> np.ndarray:
+        """BGRA picture. It is overwritten by the next call."""
+        _, _, w, h = self.game.rect()
+        if (w, h) != self._size:
+            self._open(w, h)
+        if not user32.PrintWindow(self.game.hwnd, ctypes.c_void_p(self._dc), 3):
+            raise WindowMissing("Could not read the Roblox window")
+        ctypes.windll.gdi32.GdiFlush()
+        return self._pixels
+
+    def _open(self, w: int, h: int) -> None:
+        self.close()
+        gdi = ctypes.windll.gdi32
+        gdi.CreateCompatibleDC.restype = gdi.CreateDIBSection.restype = ctypes.c_void_p
+        gdi.SelectObject.restype = ctypes.c_void_p
+        info = _BitmapInfo(40, w, -h, 1, 32)                   # negative height: top row first
+        memory = ctypes.c_void_p()
+        self._dc = gdi.CreateCompatibleDC(None)
+        self._bitmap = gdi.CreateDIBSection(ctypes.c_void_p(self._dc), ctypes.byref(info), 0,
+                                            ctypes.byref(memory), None, 0)
+        if not self._bitmap or not memory.value:
+            self.close()
+            raise WindowMissing("Could not read the Roblox window")
+        self._old = gdi.SelectObject(ctypes.c_void_p(self._dc), ctypes.c_void_p(self._bitmap))
+        buffer = (ctypes.c_uint8 * (w * h * 4)).from_address(memory.value)
+        self._pixels = np.frombuffer(buffer, np.uint8).reshape(h, w, 4)
+        self._size = (w, h)
+
+    def close(self) -> None:
+        gdi = ctypes.windll.gdi32
+        self._pixels, self._size = None, (0, 0)                # before its memory goes away
+        if self._old:
+            gdi.SelectObject(ctypes.c_void_p(self._dc), ctypes.c_void_p(self._old))
+        if self._bitmap:
+            gdi.DeleteObject(ctypes.c_void_p(self._bitmap))
+        if self._dc:
+            gdi.DeleteDC(ctypes.c_void_p(self._dc))
+        self._dc = self._bitmap = self._old = None

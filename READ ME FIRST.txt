@@ -14,6 +14,8 @@ TABS
 - Boss farm:     farms bosses. F8 stops it, F9 pauses it. It uses your mouse and keyboard.
 - Daily counter: sends a Discord message when "Daily limit reached" is on screen.
 - AFK counter:   sends a picture to Discord at every full hour of the AFK timer.
+- Phone:         shows Roblox live in your phone's browser (same Wi-Fi, watch only). Press Start streaming
+                 and scan the code. If Windows asks about the firewall, allow it. Keep the link private.
 The two counters work in the background, but don't minimise Roblox.
 
 DISCORD

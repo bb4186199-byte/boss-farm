@@ -33,6 +33,11 @@ class Config:
     afk_every_hours: int = 1          # send each time the AFK timer passes this many hours
     afk_grace: float = 10.0           # minutes past the hour to wait if the screen is away
 
+    # --- phone tab -----------------------------------------------------------------
+    phone_port: int = 8765
+    phone_max_fps: int = 30
+    phone_width: int = 1280           # pixels; smaller = less data
+
     # --- window ---------------------------------------------------------------
     window_process: str = "RobloxPlayerBeta.exe"
     refocus_after: float = 10.0       # seconds before taking focus back; 0 = never
