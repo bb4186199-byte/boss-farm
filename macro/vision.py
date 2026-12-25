@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .config import TEMPLATE_DIR, Config
+from .config import TEMPLATE_DIRS, Config
 
 
 @dataclass
@@ -79,7 +79,10 @@ def find_line(boxes: list[Box], phrases: list[str]) -> Box | None:
     for phrase in phrases:
         want = normalize(phrase).replace(" ", "")      # OCR often drops the spaces
         for box in boxes:
-            if similar(normalize(box.text).replace(" ", ""), want):
+            text = normalize(box.text).replace(" ", "")
+            if similar(text, want) or (
+                    # Small grey text such as "Click to continue..." often has two slips.
+                    len(want) >= 12 and abs(len(text) - len(want)) <= 2 and _edit_distance(text, want) <= 2):
                 return box
     return None
 
@@ -117,11 +120,41 @@ def parse_hp(text: str) -> tuple[float, float | None] | None:
 
 def parse_boss_hp(boxes: list[Box]) -> tuple[float, float | None] | None:
     """Largest-maximum HP reading, so the boss wins over any player HP text."""
-    readings = [r for r in (parse_hp(b.text) for b in boxes) if r]
+    readings = []
+    for box in boxes:
+        reading = parse_hp(box.text)
+        if reading and reading[1] is None:   # "813 / 1,254 HP" may come as "813" and "1,254 HP"
+            for left in boxes:
+                gap = box.x - (left.x + left.w)
+                if -box.h * 0.5 < gap < box.h * 2 and abs(left.center[1] - box.center[1]) < box.h * 0.5 \
+                        and re.fullmatch(r"\d[\d.,]*\s*[KMBT]?\s*/?", left.text.strip(), re.I):
+                    reading = parse_hp(f"{left.text.strip().rstrip('/')} / {box.text}") or reading
+        if reading:
+            readings.append(reading)
     return max(readings, key=lambda r: r[1] or r[0], default=None)
 
 
 # ----------------------------------------------------------------- OCR engines
+class SmallOcr:
+    """EasyOCR's models without PyTorch: the same text for less than half the memory."""
+
+    def __init__(self, cfg: Config):
+        from .reader import Reader
+        self.cfg = cfg
+        self.lock = threading.Lock()         # the macro and the counter tabs share this
+        self.reader = Reader()
+
+    def read(self, img: np.ndarray, canvas: int | None = None) -> list[Box]:
+        with self.lock:
+            found = self.reader.read(img, canvas or self.cfg.ocr_canvas)
+        out = []
+        for corners, text, conf in found:
+            pts = np.array(corners)
+            (x, y), (x2, y2) = pts.min(axis=0), pts.max(axis=0)
+            out.append(Box(text, conf, int(x), int(y), int(x2 - x), int(y2 - y)))
+        return out
+
+
 class EasyOcr:
     def __init__(self, cfg: Config):
         import easyocr
@@ -173,7 +206,7 @@ class TesseractOcr:
 
 
 def make_ocr(cfg: Config):
-    engines = {"easyocr": EasyOcr, "tesseract": TesseractOcr}
+    engines = {"easyocr": SmallOcr, "easyocr-torch": EasyOcr, "tesseract": TesseractOcr}
     if cfg.ocr_engine not in engines:
         raise ValueError(f"ocr_engine must be one of {list(engines)}, not {cfg.ocr_engine!r}")
     return engines[cfg.ocr_engine](cfg)
@@ -183,16 +216,20 @@ def make_ocr(cfg: Config):
 class Vision:
     TEMPLATES = ("boss_icon", "portal", "auto_attack_off", "auto_ability_off")
 
-    def __init__(self, cfg: Config, ocr, template_dir: Path = TEMPLATE_DIR):
+    def __init__(self, cfg: Config, ocr, template_dir: Path | None = None):
         self.cfg, self.ocr = cfg, ocr
         self.templates: dict[str, np.ndarray] = {}
-        for name in self.TEMPLATES:
-            path = template_dir / f"{name}.png"
-            if path.exists():
+        # Every world has its own portal: portal.png, portal_2.png, portal_3.png ...
+        folders = [template_dir] if template_dir else list(dict.fromkeys(TEMPLATE_DIRS))
+        portals = sorted({p.stem for folder in folders for p in folder.glob("portal_*.png")})
+        for name in (*self.TEMPLATES, *portals):
+            path = next((f / f"{name}.png" for f in reversed(folders) if (f / f"{name}.png").exists()), None)
+            if path:
                 # imdecode, not imread: imread can't open non-ASCII Windows paths
                 img = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
                 if img is not None:
                     self.templates[name] = img
+        self.portals = [n for n in ("portal", *portals) if n in self.templates]
 
     def read(self, frame: np.ndarray, region: list | None = None,
              canvas: int | None = None, masked: bool = True) -> list[Box]:
@@ -216,17 +253,27 @@ class Vision:
         return boxes
 
     def find_portal(self, frame: np.ndarray) -> Box | None:
+        """The portal of any known world. The one seen last is tried first."""
+        small = _shrink(frame, 0.25)
+        for name in list(self.portals):
+            limit = self.cfg.portal_threshold if name == "portal" else self.cfg.portal_threshold_added
+            hit = self._find_portal(small, self.templates[name], limit)
+            if hit:
+                if name != self.portals[0]:
+                    self.portals.remove(name)
+                    self.portals.insert(0, name)
+                return hit
+        return None
+
+    def _find_portal(self, small: np.ndarray, tpl: np.ndarray, limit: float) -> Box | None:
         """The portal grows as we approach, so try many sizes on a quarter-size frame."""
-        tpl = self.templates.get("portal")
-        if tpl is None:
-            return None
-        small, best = _shrink(frame, 0.25), None
+        best = None
         for scale in np.geomspace(0.35, 2.4, 26):
             t = _shrink(tpl, 0.25 * scale)
             if min(t.shape[:2]) < 12 or t.shape[0] > small.shape[0] or t.shape[1] > small.shape[1]:
                 continue
             _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(small, t, cv2.TM_CCOEFF_NORMED))
-            if score >= self.cfg.portal_threshold and (best is None or score > best.conf):
+            if score >= limit and (best is None or score > best.conf):
                 best = Box("portal", float(score), loc[0] * 4, loc[1] * 4,
                            t.shape[1] * 4, t.shape[0] * 4)
         return best

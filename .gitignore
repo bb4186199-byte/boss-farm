@@ -14,3 +14,5 @@ __pycache__/
 *.zip
 # screenshots of a real game session, used only by the tests
 tests/*.png
+# built by tools/setup/build.py
+*Setup.exe

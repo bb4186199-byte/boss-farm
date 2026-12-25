@@ -29,7 +29,7 @@ LEVELS = {"WIN": GREEN, "ERROR": RED, "RETRY": AMBER, "WARN": AMBER, "INFO": MUT
 AFTER_BOSS = {"Return": "return", "Next World": "next_world"}
 CALIBRATION = {
     "Boss marker icon": "boss_icon",
-    "Portal": "portal",
+    "Add portal (new world)": "portal",
     "Auto Attack OFF button": "auto_attack_off",
     "Auto Ability OFF icon": "auto_ability_off",
     "Boss HP area": "hp_region",
@@ -284,6 +284,12 @@ class App(ctk.CTk):
         self.phone_state = ctk.CTkLabel(card, text="Not streaming", font=font(16), text_color=TEXT,
                                         wraplength=440)
         self.phone_state.grid(row=0, column=0, columnspan=2, padx=16, pady=(16, 10))
+        self.phone_place = ctk.CTkSegmentedButton(
+            card, values=["At home", "Away from home"], command=lambda _: self._show_phone_link(),
+            height=34, font=font(13, "bold"), fg_color=EDGE, unselected_color=EDGE,
+            selected_color=BLUE, selected_hover_color=BLUE, unselected_hover_color="#333b4c")
+        self.phone_place.set("At home")
+        self.phone_place.grid(row=4, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 12))
         self.phone_qr = tk.Label(card, bg=CARD, bd=0)
         self.phone_qr.grid(row=1, column=0, columnspan=2)
         self.phone_link = ctk.CTkLabel(card, text="", font=font(12), text_color=MUTED, wraplength=460)
@@ -294,8 +300,8 @@ class App(ctk.CTk):
         self.phone_new = ctk.CTkButton(card, text="Make a new link", command=self.renew_phone_link, **small)
         self.phone_new.grid(row=3, column=1, sticky="ew", padx=(5, 12), pady=(0, 12))
         ctk.CTkLabel(page, font=font(12), text_color=MUTED, justify="left", wraplength=480, anchor="w",
-                     text="Scan the code with your phone's camera. The phone must be on the same Wi-Fi as "
-                          "this PC. It only shows Roblox and can't click anything. Don't minimise "
+                     text="Scan the code with your phone's camera. At home, the phone must be on the same "
+                          "Wi-Fi as this PC. It only shows Roblox and can't click anything. Don't minimise "
                           "Roblox.\n\nAnyone on your network who has the link can watch, so don't show "
                           "this tab while sharing your screen. \"Make a new link\" stops the old one."
                      ).grid(row=2, column=0, sticky="ew", padx=22, pady=14)
@@ -318,32 +324,40 @@ class App(ctk.CTk):
         on = self.phone is not None
         self.phone_btn.configure(text="Stop streaming" if on else "Start streaming",
                                  fg_color=RED if on else GREEN, hover_color=RED if on else GREEN)
-        home, away = addresses() if on else (None, None)
-        self.phone_url = self.phone.link(home or away) if on and (home or away) else ""
+        if on:
+            self._show_phone_link()
+            self._watch_phone(self.phone)
+        else:
+            self._show_phone_link()
+            self.phone_state.configure(text="Not streaming")
+
+    def _show_phone_link(self) -> None:
+        """The code and link for the chosen place, or what is missing for it."""
+        away = self.phone_place.get() == "Away from home"
+        address = addresses()[away] if self.phone else None
+        self.phone_url = self.phone.link(address) if address else ""
         for b in (self.phone_copy, self.phone_new):
             b.configure(state="normal" if self.phone_url else "disabled")
         if self.phone_url:
-            code = Image.fromarray(qr_picture(self.phone_url))
-            self.phone_photo = ImageTk.PhotoImage(code, master=self)
+            self.phone_photo = ImageTk.PhotoImage(Image.fromarray(qr_picture(self.phone_url)), master=self)
             self.phone_qr.configure(image=self.phone_photo)
-            self.phone_link.configure(text=self.phone_url + (
-                f"\nAway from home (Tailscale): {self.phone.link(away)}" if home and away else ""))
-        else:
-            self.phone_qr.configure(image="")
-            self.phone_link.configure(text="")
-        if not on:
-            self.phone_state.configure(text="Not streaming")
-        elif not self.phone_url:
-            self.phone_state.configure(text="This PC is not connected to a network")
-        else:
-            self._watch_phone(self.phone)
+            self.phone_link.configure(text=self.phone_url)
+            return
+        self.phone_qr.configure(image="")
+        self.phone_link.configure(text="" if not self.phone else (
+            "Away from home needs the free Tailscale app on this PC and on your phone, both signed in "
+            "to the same account. The code appears here once it is connected." if away
+            else "This PC is not connected to a network"))
 
     def _watch_phone(self, server) -> None:
         if server is not self.phone:
             return
         n = server.viewers()
-        self.phone_state.configure(text="Ready - scan the code with your phone" if not n
-                                   else f"{n} device{'s' if n > 1 else ''} watching")
+        if not self.phone_url:               # Tailscale may just have connected
+            self._show_phone_link()
+        self.phone_state.configure(
+            text=f"{n} device{'s' if n > 1 else ''} watching" if n
+            else "Ready - scan the code with your phone" if self.phone_url else "Not connected yet")
         self.after(1000, self._watch_phone, server)
 
     def copy_phone_link(self) -> None:
@@ -353,8 +367,7 @@ class App(ctk.CTk):
     def renew_phone_link(self) -> None:
         if self.phone:
             self.phone.token = new_token()   # the old link stops working at once
-            self.phone_url = ""
-            self._show_phone()
+            self._show_phone_link()
 
     # -------------------------------------------------------------------- AFK counter
     def toggle_afk(self) -> None:
@@ -747,6 +760,9 @@ class App(ctk.CTk):
             self.cfg.save()
         else:
             TEMPLATE_DIR.mkdir(exist_ok=True)
+            if name == "portal":             # keep the other worlds' portals
+                name = next(f"portal_my{i}" for i in range(1, 1000)
+                            if not (TEMPLATE_DIR / f"portal_my{i}.png").exists())
             cv2.imencode(".png", frame[y0:y1, x0:x1])[1].tofile(TEMPLATE_DIR / f"{name}.png")
         self._write_log("INFO", f"Saved: {choice}")
 

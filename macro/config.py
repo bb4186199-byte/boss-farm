@@ -2,12 +2,21 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+APP = Path(__file__).resolve().parent.parent          # the program and the files that come with it
+# Settings, logs and the user's own pictures. The installed program must not write into its own
+# folder, and an update must not touch these.
+ROOT = Path(os.environ["LOCALAPPDATA"]) / "BossFarm" if getattr(sys, "frozen", False) else APP
+if "BOSSFARM_DATA" in os.environ:                     # for testing
+    ROOT = Path(os.environ["BOSSFARM_DATA"])
+ROOT.mkdir(parents=True, exist_ok=True)
 CONFIG_PATH = ROOT / "config.json"
-TEMPLATE_DIR = ROOT / "templates"
+TEMPLATE_DIRS = (APP / "templates", ROOT / "templates")  # later ones win
+TEMPLATE_DIR = TEMPLATE_DIRS[1]                       # where new ones are saved
 DEBUG_DIR = ROOT / "debug"
 
 
@@ -36,6 +45,7 @@ class Config:
     # --- phone tab -----------------------------------------------------------------
     phone_port: int = 8765
     phone_max_fps: int = 30
+    phone_away_fps: int = 10          # away from home (Tailscale): saves mobile data
     phone_width: int = 1280           # pixels; smaller = less data
 
     # --- window ---------------------------------------------------------------
@@ -43,12 +53,14 @@ class Config:
     refocus_after: float = 10.0       # seconds before taking focus back; 0 = never
 
     # --- OCR ------------------------------------------------------------------
-    ocr_engine: str = "easyocr"       # "easyocr" or "tesseract"
+    # "easyocr" = its models on a small engine; "easyocr-torch" = the original, needs 2x the memory
+    ocr_engine: str = "easyocr"       # or "tesseract"
     tesseract_path: str = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
     ocr_min_confidence: float = 0.35
     ocr_canvas: int = 960             # lower = faster, higher = reads smaller text
     ocr_canvas_quick: int = 640       # for quick reads of part of the screen
     template_threshold: float = 0.82
+    portal_threshold_added: float = 0.72  # portal_2.png and up: real 0.85+, other scenery up to 0.62
     portal_threshold: float = 0.50    # real portal scored 0.57+, other scenery up to 0.42
 
     # Regions are fractions of the Roblox window: [left, top, right, bottom]
@@ -77,6 +89,7 @@ class Config:
     chest_texts: list = field(default_factory=lambda: ["OPEN THE CHEST"])
     open_texts: list = field(default_factory=lambda: ["OPEN", "E OPEN"])   # prompt on the chest
     continue_texts: list = field(default_factory=lambda: ["CLICK TO CONTINUE", "TAP TO CONTINUE"])
+    reward_texts: list = field(default_factory=lambda: ["ITEMS OBTAINED"])        # opened chest
     reconnect_texts: list = field(default_factory=lambda: ["RECONNECT", "REJOIN"])
     # If any of these words is on screen the macro clicks nothing and does not
     # press E, so it can't spend Gold or Robux.

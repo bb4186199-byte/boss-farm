@@ -12,17 +12,9 @@ if not defined PY (
     echo In the installer, tick "Add python.exe to PATH". Then open this file again.
     goto :fail
 )
-echo First start: setting up. This downloads a few hundred MB and takes a few minutes.
+echo First start: setting up. This downloads about 150 MB and takes a minute or two.
 %PY% -m venv .venv || goto :fail
 ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt || goto :fail
-where nvidia-smi >nul 2>&1 || goto :ready
-echo.
-echo An NVIDIA graphics card was found. It can read the screen about 5 times faster,
-echo but needs about 2.5 GB more. Without an answer it is skipped after 60 seconds.
-choice /c YN /t 60 /d N /m "Install graphics card support"
-if errorlevel 2 goto :ready
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check torch==2.16.0+cu132 torchvision==0.29.2+cu132 --index-url https://download.pytorch.org/whl/cu132 --extra-index-url https://pypi.org/simple || echo That did not work - continuing without it.
-:ready
 echo ok> ".venv\ready.txt"
 :run
 if "%~1"=="setup" exit /b 0

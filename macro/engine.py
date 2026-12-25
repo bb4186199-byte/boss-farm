@@ -14,9 +14,12 @@ from enum import Enum
 import numpy as np
 
 from .config import Config
-from .trail import find_trail
+from .trail import Trail, find_trail
 from .vision import (Box, Vision, find_line, find_word, frame_change, has_phrase,
                      parse_boss_hp)
+
+
+VIEW_DEGREES = 102                           # how much one screen width shows
 
 
 class Stage(Enum):
@@ -44,6 +47,20 @@ class Scan:
     boxes: list[Box]
 
 
+@dataclass
+class Way:
+    """What we know about the way to the chest between looks. Angles in degrees, right positive."""
+    expected: float | None = None            # where the arrows should lead now
+    turned: float = 0.0                      # the last turn, if nothing else has moved since
+    lost: int = 0                            # looks in a row without arrows
+    tried: bool = False                      # E was already held where we stand now
+
+
+def apart(a: float, b: float) -> float:
+    """How far angle a is from angle b, -180 to 180."""
+    return (a - b + 180) % 360 - 180
+
+
 class Engine:
     def __init__(self, cfg: Config, game, vision: Vision, emit=lambda kind, value: None):
         self.cfg, self.game, self.vision, self.emit = cfg, game, vision, emit
@@ -57,6 +74,7 @@ class Engine:
         self._new_fight = False
         self._pictures = 0
         self._turn_mode: str | None = None    # "drag" or "keys" once one is seen working
+        self._portal_turn = 0.0               # how far away the portal was last time
         self._turn_gain = 1.0                 # corrects for the camera sensitivity setting
 
     # ------------------------------------------------------- control (any thread)
@@ -198,13 +216,34 @@ class Engine:
         self.log("RETRY", "The camera did not turn - will try again")
 
     def look_for_portal(self) -> bool:
-        """Turn a full circle, checking for the portal after each step (no slow text read)."""
-        for _ in range(self.cfg.look_steps):
-            self.turn(self.cfg.look_step)
+        """Turn a full circle, checking for the portal or its name sign after each step.
+
+        The warp always puts us in the same spot, so first turn straight to where the portal
+        was last time."""
+        turned, seen = 0.0, []
+        for amount in [self._portal_turn] * bool(self._portal_turn) + \
+                [self.cfg.look_step] * self.cfg.look_steps:
+            left = amount
+            while abs(left) > 0.01:
+                part = max(-1.2, min(1.2, left))
+                self.turn(part)
+                left -= part
+            turned += amount
             self.sleep(0.12)
-            if self.vision.find_portal(self.game.grab()):
+            frame = self.game.grab()
+            if self.vision.find_portal(frame) or find_line(
+                    self.vision.read(frame, self.cfg.middle_region, self.cfg.ocr_canvas),
+                    self.cfg.portal_labels):
+                full = 360 / VIEW_DEGREES
+                turned = (turned + full / 2) % full - full / 2          # the short way round
+                self._portal_turn = turned if abs(turned) >= 0.1 else 0.0
                 return True
-        self.log("RETRY", "Looked all the way round without seeing the portal")
+            seen.append(frame)
+        self._portal_turn = 0.0
+        for i, frame in enumerate(seen[:16]):    # to see afterwards what the portal looks like here
+            self.emit("snapshot", (f"look_{i:02d}", frame))
+        self.log("RETRY", "Looked all the way round without seeing a portal. If this world is new, "
+                          "stop, face the portal and use Calibrate > Add portal")
         return False
 
     def tap(self, key: str) -> None:
@@ -705,14 +744,16 @@ class Engine:
         """Wait for the chest, follow the arrows to it, open it, then leave by the chosen button."""
         started = self.game.now()
         deadline = started + self.cfg.chest_appear_timeout + self.cfg.chest_timeout
-        pictures = lost = outside = 0
+        pictures = outside = 0
+        way = Way()
         ready = opened = False
+        gone: float | None = None
         self.log("INFO", "Waiting here for the chest to appear")
         while self.game.now() < deadline:
             scan = self.middle()
             if self.end_buttons(scan):
                 return self.leave_arena()
-            if find_line(scan.boxes, self.cfg.continue_texts):
+            if find_line(scan.boxes, self.cfg.continue_texts + self.cfg.reward_texts):
                 self.log("INFO", "Chest opened - clicking to continue")
                 opened = True
                 h, w = scan.frame.shape[:2]
@@ -735,13 +776,21 @@ class Engine:
                     continue
                 self.log("INFO", "Following the arrows to the chest")
                 deadline = self.game.now() + self.cfg.chest_timeout
+            if find_line(scan.boxes, self.cfg.chest_texts):
+                gone = None
+            else:                            # the task disappears the moment the chest opens
+                gone = self.game.now() if gone is None else gone
+                if self.game.now() - gone < 3:
+                    self.detect("Chest opening")
+                    self.sleep(0.05)
+                    continue
             self.picture(f"chest_{pictures:02d}", scan)
             pictures += 1
             if find_line(scan.boxes, self.cfg.open_texts):
                 self.log("INFO", "At the chest - opening it")
                 self.hold(self.cfg.interact_key, self.cfg.chest_hold)
                 continue
-            lost = self.follow_arrows(scan, lost)
+            self.follow_arrows(scan, way)
         # The button on the left opens the same results window without the chest.
         self.log("RETRY", "Could not open the chest - using the Results button instead")
         frame = self.game.grab()
@@ -754,34 +803,63 @@ class Engine:
                 return self.leave_arena()
         raise StageFailed("could not open the chest or the results window")
 
-    def follow_arrows(self, scan: Scan, lost: int) -> int:
-        """One step along the arrow trail. Returns how many looks in a row found no trail."""
-        trail = find_trail(scan.frame)
+    def see_trail(self, frame: np.ndarray, expected: float | None) -> Trail | None:
+        """Find the arrows. Champions move and arrows don't, so look again when they are hidden
+        or suddenly point somewhere else than where we were going."""
+        trail = find_trail(frame)
+        for _ in range(2):
+            if trail and (expected is None or abs(apart(trail.angle, expected)) <= 60):
+                return trail
+            self.sleep(0.12)
+            again = find_trail(self.game.grab())
+            if trail and again and abs(apart(trail.angle, again.angle)) <= 30:
+                return again                 # it really leads there, e.g. we walked past the chest
+            trail = again
+        return trail if trail and (
+            expected is None or abs(apart(trail.angle, expected)) <= 60) else None
+
+    def follow_arrows(self, scan: Scan, way: Way) -> None:
+        """One step along the arrow trail."""
+        trail = self.see_trail(scan.frame, way.expected)
         if trail is None:
-            lost += 1
+            way.lost += 1
             self.detect("Arrows not visible")
-            # Next to the chest the trail is too short to see, so try to open it first.
-            self.hold(self.cfg.interact_key, self.cfg.chest_hold)
-            if lost % 3 == 0:
+            facing = way.expected is not None and abs(way.expected) < 30
+            if not way.tried:                # next to the chest the trail is too short to see
+                self.try_chest(way)
+            elif facing and way.lost <= 5 or way.lost % 4 == 0:
+                self.hold("w", self.cfg.chest_step)            # keep going the way they led
+                self.try_chest(way)
+            else:
                 self.turn(0.35)              # something may be covering the arrows
-            elif lost % 3 == 2:
-                self.hold("w", self.cfg.chest_step)
-                self.hold(self.cfg.interact_key, self.cfg.chest_hold)
-            return lost
-        angle = trail.angle
+                self.sleep(0.1)
+                way.expected = None
+            return
+        angle, way.lost = trail.angle, 0
+        if way.turned and way.expected is not None:            # how far did that turn really go?
+            went = way.turned + apart(way.expected, angle)
+            self.learn_turn(went / VIEW_DEGREES, way.turned / VIEW_DEGREES)
         self.log("INFO", f"Arrows lead {abs(angle):.0f} degrees "
                          f"{'right' if angle > 0 else 'left'} ({len(trail.arrows)} seen)")
         self.detect(f"Following the arrows ({angle:+.0f} degrees)")
+        way.turned = 0.0
         if abs(angle) > 12:
-            self.turn(max(-100, min(100, angle)) / 102)      # the view is 102 degrees wide
+            way.turned = max(-120.0, min(120.0, angle))
+            self.turn(way.turned / VIEW_DEGREES)
             self.sleep(0.1)
+        way.expected = angle - way.turned
         if abs(angle) < 45:
+            way.turned = 0.0                 # walking changes the angle too: nothing to learn
             if len(trail.arrows) >= 5:       # still far away
                 self.hold("w", self.cfg.chest_step * 2)
+                way.tried = False
             else:
                 self.hold("w", self.cfg.chest_step)
-                self.hold(self.cfg.interact_key, self.cfg.chest_hold)
-        return 0
+                self.try_chest(way)
+
+    def try_chest(self, way: Way) -> None:
+        self.hold(self.cfg.interact_key, self.cfg.chest_hold)
+        way.tried = True
 
     def leave_arena(self) -> Stage:
         """Press Return or Next World and check that the window really closed."""
@@ -792,7 +870,7 @@ class Engine:
                 return Stage.RETURN
             choice = self.cfg.after_boss
             if choice not in buttons:
-                if choice == "next_world" and attempt == 1:
+                if attempt == 1:
                     self.sleep(1.5)          # it may still be appearing
                     continue
                 choice = next(iter(buttons))

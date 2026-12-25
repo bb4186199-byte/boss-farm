@@ -1,5 +1,7 @@
 # Boss Farm for Anime Champions X
 
+**[Download the installer](https://github.com/bb4186199-byte/boss-farm/releases/latest)** (BossFarmSetup.exe, no Python needed), or run it from the source as below.
+
 ## Start
 New here? See `READ ME FIRST.txt` for installing Python and the first start. Then double-click `Start Macro.bat`. Open Roblox (windowed or borderless), stand near the bosses, press **Start**.
 **F8** stops at once, **F9** pauses/resumes. Both work while Roblox has focus.
@@ -18,7 +20,7 @@ The boss marker (red horned helmet) is already recognised. If your window size m
 with **Calibrate > Boss marker icon**.
 
 The castle world's boss portal is recognised too. In another world, box that portal with
-**Calibrate > Portal** (it replaces the saved one).
+**Calibrate > Add portal (new world)**. Portals of other worlds are kept (`templates/portal_2.png` ...).
 
 Optional, under **Calibrate**: box the Auto Ability icon while it is off, and the macro will turn it back on.
 
@@ -45,7 +47,10 @@ Shows Roblox live in your phone's browser, watch only. Press **Start streaming**
 a phone on the same Wi-Fi. If Windows asks about the firewall, allow it for the type of network you are on
 (Private or Public). The link contains a secret, saved in `phone.json`: don't share either. **Scan QR** on the page
 reads a QR code from a photo and shows its link; the photo is never saved. Don't forward
-the port on your router; to watch away from home, use a private network app such as Tailscale on both devices.
+the port on your router; to watch
+away from home, install Tailscale on both devices with the same account and choose **Away from home** in the
+tab. It then sends fewer and smaller pictures (`phone_away_fps`);
+the **Save data / Smooth** button on the page switches to the full rate.
 
 ## Common changes in config.json
 | Setting | Use |
@@ -64,6 +69,10 @@ the port on your router; to watch away from home, use a private network app such
   pick which with the switch in the app. You can change it while the macro runs.
 - It saves pictures of the fight and result screen to `debug/` (`snapshot_every`: 0 turns most off).
 - After four failures in a row it resets your character (`reset_character_when_stuck`).
+
+## Setup.exe
+`tools/setup/build.py` makes an installer that needs no Python (steps are at the top of that file). The installed
+program keeps its settings and logs in `%LOCALAPPDATA%\BossFarm`.
 
 ## Tests
 `.venv\Scripts\python.exe -m pip install pytest`, then `.venv\Scripts\python.exe -m pytest tests`.

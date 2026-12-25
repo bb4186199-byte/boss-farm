@@ -187,3 +187,39 @@ def test_photos_without_a_code_and_bad_uploads(served):
     assert len(huge) < phone.MAX_PHOTO and get(url + TOKEN + "/scan", "POST", huge)[0] == 400
     assert get(url + TOKEN + "/scan", "POST")[0] == 413
     assert get(url + TOKEN + "/")[0] == 200                   # still serving
+
+
+def test_away_from_home_saves_data(served):
+    server, _, _ = served
+
+    def watch(viewer, seconds=2.0, smooth=False):
+        """Three requests taking turns, as the page does. Returns pictures and bytes per second."""
+        start = time.monotonic()
+        end, got = start + seconds, []
+
+        def lane(_):
+            while time.monotonic() < end:
+                frame, number, _ = server._next(f"page{viewer}{smooth}", 1, viewer, smooth)
+                if frame:
+                    got.append((number, frame))
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(lane, range(3)))
+        assert len({n for n, _ in got}) == len(got)           # never the same picture twice
+        return len(got) / (time.monotonic() - start), got[-1][1]
+
+    home_rate, home = watch("192.168.1.24")
+    away_rate, away = watch("100.101.102.103")
+    assert home_rate > 20 and 7 <= away_rate <= 11
+    smooth_rate, picture = watch("100.101.102.103", smooth=True)
+    assert smooth_rate > 20 and len(picture) < len(home) * 1.01
+    width = lambda jpg: cv2.imdecode(np.frombuffer(jpg, np.uint8), 1).shape[1]
+    assert width(home) == 1280 and width(away) == 704
+    frame, _, _ = server._next("zoomed", 0, "100.101.102.103")
+    assert width(frame) == 1280                                # still sharp when zoomed in
+
+
+def test_finds_the_tailscale_address(monkeypatch):
+    monkeypatch.setattr(phone.socket, "gethostbyname_ex",
+                        lambda n: (n, [], ["127.0.0.1", "192.168.1.20", "100.101.102.103"]))
+    home, away = phone.addresses()
+    assert home.startswith(("192.168.", "10.", "172.")) and away == "100.101.102.103"

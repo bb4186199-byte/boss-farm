@@ -24,6 +24,8 @@ from PIL import Image
 from .config import ROOT, Config
 
 SETTINGS_PATH = ROOT / "phone.json"          # holds the secret part of the link
+AWAY = {0: 1, 1: 3, 2: 3, 3: 3}              # away from home: small pictures, sharper when zoomed in
+TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
 MAX_PHOTO = 6_000_000                        # bytes; the page shrinks photos to far less
 MAX_WAITING = 24                             # requests served at once (a phone uses 3)
 # (share of phone_width, JPEG quality), best first. The first one is for zooming in.
@@ -54,7 +56,7 @@ background:#2f6fe0;text-decoration:none}
 [hidden]{display:none}</style></head><body>
 <canvas id="view" role="img" aria-label="Live picture of Roblox" hidden></canvas><div id="live" hidden>Live</div>
 <div id="note">Connecting...</div>
-<div id="keys"><button id="scan">Scan QR</button><button id="full" hidden>Full screen</button><button id="turn">Turn</button></div>
+<div id="keys"><button id="rate" hidden></button><button id="scan">Scan QR</button><button id="full" hidden>Full screen</button><button id="turn">Turn</button></div>
 <input id="photo" type="file" accept="image/*" capture="environment" hidden>
 <div id="panel" role="dialog" aria-label="QR code" hidden><p id="found"></p><div>
 <a id="open" target="_blank" rel="noopener noreferrer" hidden>Open link</a>
@@ -91,6 +93,12 @@ addEventListener("pointerup",lift);addEventListener("pointercancel",lift);
 for(const n of["gesturestart","dblclick","contextmenu"])addEventListener(n,e=>e.preventDefault());
 addEventListener("resize",layout);
 document.getElementById("turn").onclick=()=>{turned=!(turned===null?innerHeight>innerWidth:turned);zoomTo(1,0,0);layout()};
+// ---- Away from home (a Tailscale address): choose between saving mobile data and smooth.
+const ip=location.hostname.split(".").map(Number),far=ip[0]==100&&ip[1]>=64&&ip[1]<128;
+const rate=document.getElementById("rate");let smooth=false;
+try{smooth=localStorage.getItem("smooth")=="1"}catch(e){}
+function showRate(){rate.hidden=!far;rate.textContent=smooth?"Smooth":"Save data"}
+rate.onclick=()=>{smooth=!smooth;try{localStorage.setItem("smooth",smooth?"1":"0")}catch(e){}showRate()};showRate();
 const full=document.getElementById("full");full.hidden=!document.fullscreenEnabled;
 full.onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{});
 // ---- Scan a QR code: the phone takes a photo, the PC reads it. Links are shown first, never opened alone.
@@ -125,7 +133,7 @@ async function draw(blob,n){
 async function lane(){for(;;){
  if(document.hidden){await sleep(300);continue}
  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),9000);
- try{const r=await fetch("frame?v="+me+"&s="+size,{cache:"no-store",signal:stop.signal});
+ try{const r=await fetch("frame?v="+me+"&s="+size+(smooth?"&smooth=1":""),{cache:"no-store",signal:stop.signal});
   if(r.ok){const t=performance.now(),blob=await r.blob();judge(performance.now()-t);
    await draw(blob,+r.headers.get("X-Frame"))}
   else{say(r.status==503?await r.text():"This link no longer works. Scan the QR code again.");await sleep(1500)}
@@ -165,11 +173,10 @@ def addresses() -> tuple[str | None, str | None]:
         found += socket.gethostbyname_ex(socket.gethostname())[2]
     except OSError:
         pass
-    tailscale = ipaddress.ip_network("100.64.0.0/10")
     ips = [ipaddress.ip_address(a) for a in found]
     home = next((str(i) for i in ips if i.is_private and not i.is_loopback and not i.is_link_local
-                 and i not in tailscale), None)
-    return home, next((str(i) for i in ips if i in tailscale), None)
+                 and i not in TAILSCALE), None)
+    return home, next((str(i) for i in ips if i in TAILSCALE), None)
 
 
 def qr_picture(text: str, size: int = 200) -> np.ndarray:
@@ -218,6 +225,7 @@ class PhoneServer:
         self._frames: dict[int, bytes] = {}  # the newest picture, by size
         self._number = 0
         self._given: dict[str, int] = {}     # the last picture each page was sent
+        self._due: dict[str, float] = {}     # when a page away from home may get its next one
         self._sizes: dict[int, float] = {}   # when each size was last asked for
         self._problem = ""
         self._stop = False
@@ -297,7 +305,7 @@ class PhoneServer:
                 size = asked.get("s", ["1"])[0]
                 frame, number, problem = self._next(
                     asked.get("v", [""])[0][:16], int(size) if size in ("0", "1", "2", "3") else 1,
-                    request.client_address[0])
+                    request.client_address[0], asked.get("smooth") == ["1"])
             finally:
                 self._slots.release()
             if frame is None:
@@ -341,12 +349,22 @@ class PhoneServer:
         request.wfile.write(body)
         request.wfile.flush()
 
-    def _next(self, page: str, size: int, viewer: str) -> tuple[bytes | None, int, str]:
+    def _next(self, page: str, size: int, viewer: str, smooth: bool = False) -> tuple[bytes | None, int, str]:
         """Wait for the next picture this page has not been sent yet."""
         def ready():
             return self._stop or self._problem or (
                 size in self._frames and self._number > self._given.get(page, 0))
 
+        away = ipaddress.ip_address(viewer) in TAILSCALE
+        if away:
+            size = AWAY[size]
+            with self._cond:                 # each request takes its turn: fewer pictures, less data
+                due = max(time.monotonic(), self._due.get(page, 0))
+                if page not in self._due and len(self._due) >= 50:
+                    self._due.clear()
+                self._due[page] = due + 1 / (self.cfg.phone_max_fps if smooth else self.cfg.phone_away_fps)
+                self._asked = self._viewers[viewer] = self._sizes[size] = time.monotonic()
+            time.sleep(min(1.0, max(0.0, due - time.monotonic())))
         with self._cond:
             now = time.monotonic()
             if now - self._asked > self.IDLE_AFTER:

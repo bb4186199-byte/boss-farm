@@ -86,7 +86,7 @@ class SimGame:
         if not self.faults.get("no_drag"):
             self._turn(pixels / 280 * self.faults.get("sensitivity", 1))
             if self.state in ("quiet", "chest"):
-                a = np.radians(pixels / 280 * 102)
+                a = np.radians(pixels / 280 * 102 * self.faults.get("overturn", 1))
                 x, z = self.chest
                 self.chest = [x * np.cos(a) - z * np.sin(a), x * np.sin(a) + z * np.cos(a)]
 
@@ -118,6 +118,23 @@ class SimGame:
         def project(px, pz):
             depth = 14 + pz * np.cos(tilt)
             return (W / 2 + px * focal / depth, H * 0.46 - pz * np.sin(tilt) * focal / depth, depth)
+        # The see-through blue ribbon the arrows lie on.
+        tint = f.copy()
+        for d in np.arange(1.5, away - 1, 1.0):
+            piece = [project(ux * (d + a) - uz * b, uz * (d + a) + ux * b)
+                     for a, b in ((0, 0.8), (1, 0.8), (1, -0.8), (0, -0.8))]
+            if min(p[2] for p in piece) > 1.5:
+                cv2.fillPoly(tint, [np.int32([p[:2] for p in piece])], (255, 200, 140))
+        cv2.addWeighted(tint, 0.7, f, 0.3, 0, f)
+        if self.faults.get("sparkles") and int(self.t / 1.5) % 2:     # an effect that looks like arrows
+            for x0, y0, r in ((1095, 526, 14), (1249, 640, 24), (1344, 740, 34)):
+                x0, y0, r = x0 * W / 1920, y0 * H / 1057, r * W / 1920
+                turn = np.radians(45)
+                shape = [(1.3, 0), (-0.7, 1), (-0.1, 0), (-0.7, -1)]
+                cv2.fillPoly(f, [np.int32([(x0 + r * (a * np.cos(turn) - b * np.sin(turn)),
+                                            y0 + r * (a * np.sin(turn) + b * np.cos(turn)))
+                                           for a, b in shape])], (255, 250, 245), cv2.LINE_AA)
+            return
         for d in np.arange(2.5, away - 1, 4.0):
             shape = [(1.3, 0), (-0.7, 1), (-0.1, 0), (-0.7, -1)]        # (along, across)
             pts = [project(ux * (d + a) - uz * b, uz * (d + a) + ux * b) for a, b in shape]
@@ -129,7 +146,8 @@ class SimGame:
         self.sleep(0.03)
         shift = int(self.angle * W + self.dist * 40)          # scenery that moves with the camera
         f = np.roll(PANORAMA, shift, axis=1)[:, :W].copy()
-        if self.warped: f = 255 - f
+        if self.state in ("victory", "quiet", "chest"): f = f // 2      # the real arena is dark
+        elif self.warped: f = 255 - f
         def text(s, x, y, size=1.2, col=(255, 255, 255)):
             cv2.putText(f, s, (int(x), int(y)), cv2.FONT_HERSHEY_DUPLEX, size, (0, 0, 0), 7, cv2.LINE_AA)
             cv2.putText(f, s, (int(x), int(y)), cv2.FONT_HERSHEY_DUPLEX, size, col, 2, cv2.LINE_AA)
@@ -171,7 +189,8 @@ class SimGame:
             text("1/1", 760, 65, 0.8)
             text("OPEN THE CHEST", 460, 110, 1.1)
         elif self.state == "reward":
-            text("Click to continue", 480, 600, 1.1)
+            text("Items Obtained", 520, 260, 1.1)
+            text("Clck to continuem", 480, 600, 1.1)       # how it is usually read
         elif self.state == "results":
             text("Boss Defeated!", 200, 100)
             for x0, x1, s in ((230, 540, "Return"), (570, 1060, "Next World")):

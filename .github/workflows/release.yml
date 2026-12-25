@@ -1,0 +1,38 @@
+# Pushing a tag such as v1.0.1 builds the installer and publishes it on the Releases page.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  setup:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - name: Inno Setup
+        shell: pwsh
+        run: if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Build
+        shell: pwsh
+        run: python tools/setup/build.py $env:GITHUB_REF_NAME.TrimStart("v") work
+      - name: Check that the built program runs
+        shell: pwsh
+        run: |
+          $env:BOSSFARM_DATA = "$pwd\data"
+          $p = Start-Process "work\dist\Boss Farm\Boss Farm.exe" -ArgumentList "--check","templates\portal.png" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "it hung" }
+          Get-Content data\debug\console.txt, data\check.txt -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0 -or -not (Test-Path data\check.txt)) { throw "exit code $($p.ExitCode)" }
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Move-Item "work\Boss Farm Setup.exe" BossFarmSetup.exe
+          gh release create $env:GITHUB_REF_NAME BossFarmSetup.exe --title "Boss Farm $env:GITHUB_REF_NAME" --notes-file tools/setup/release-notes.md
